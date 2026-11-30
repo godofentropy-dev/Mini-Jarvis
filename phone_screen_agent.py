@@ -110,9 +110,15 @@ def _locked(phone):
 
 
 def _screen_size(phone):
-    _, out = phone._run("shell", "wm size")
-    m = re.search(r"(\d+)x(\d+)", out)
-    return (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
+    """Return the active Android display size; never guess coordinates after an ADB failure."""
+    out = _run_checked(phone, "shell", "wm size")
+    sizes = re.findall(r"(\d+)x(\d+)", out)
+    if not sizes:
+        raise RuntimeError("ADB did not report a valid phone screen size.")
+    width, height = (int(value) for value in sizes[-1])  # honor an override size when present
+    if width <= 0 or height <= 0:
+        raise RuntimeError("ADB reported an invalid phone screen size.")
+    return width, height
 
 
 def describe_screen(phone):
@@ -208,9 +214,17 @@ def execute(phone, action, elems, state):
 def run_task(phone, goal, say=print, confirm=None, cancel=None, max_steps=MAX_STEPS):
     """Do `goal` on the phone. confirm(message)->bool is asked before risky taps (default: refuse)."""
     history, state = [], {}
-    phone._run("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    try:
+        _run_checked(phone, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    except Exception:
+        return "I couldn't wake your phone through ADB, so I stopped without taking further action."
     time.sleep(0.8)
-    locked = phone.is_locked() if hasattr(phone, "is_locked") else _locked(phone)
+    if hasattr(phone, "_lock_state"):
+        locked = phone._lock_state()
+        if locked is None:
+            return "I couldn't verify whether your phone is locked, so I stopped without taking further action."
+    else:
+        locked = phone.is_locked() if hasattr(phone, "is_locked") else _locked(phone)
     if locked:
         unlock = getattr(phone, "unlock_auto", None)
         if unlock is None or unlock(say=say, cancel=cancel, confirm=confirm) not in ("Unlocked.", "Your phone is already unlocked."):

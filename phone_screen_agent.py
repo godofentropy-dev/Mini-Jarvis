@@ -87,7 +87,10 @@ def risk_reason(action, elems, state=None, history=None):
 # ------------------------------------------------------------------ talking to the phone
 def _dump(phone):
     for _ in range(3):                                          # the dump fails while the screen is animating
-        phone._run("shell", "uiautomator dump /sdcard/jv_ui.xml", timeout=20)
+        dump_rc, _ = phone._run("shell", "uiautomator dump /sdcard/jv_ui.xml", timeout=20)
+        if dump_rc != 0:
+            time.sleep(0.6)
+            continue
         rc, raw = phone._run("exec-out", "cat /sdcard/jv_ui.xml", binary=True, timeout=20)
         if rc == 0 and raw.strip().startswith(b"<?xml"):
             return raw.decode("utf-8", "replace")

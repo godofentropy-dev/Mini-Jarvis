@@ -124,10 +124,17 @@ class PluginContext:
         return bool(ev is not None and ev.is_set())
 
     def data_path(self, filename):
-        """A private folder for this plugin's own files."""
-        folder = os.path.join(DATA_DIR, self._plugin.name)
+        """A private folder for this plugin's own files, contained within DATA_DIR."""
+        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(self._plugin.name)).strip("_") or "plugin"
+        root = os.path.realpath(DATA_DIR)
+        folder = os.path.realpath(os.path.join(root, safe_name))
+        if os.path.commonpath([root, folder]) != root:
+            raise ValueError("plugin data path is outside the plugins data folder")
         os.makedirs(folder, exist_ok=True)
-        return os.path.join(folder, os.path.basename(filename))
+        safe_filename = os.path.basename(str(filename).replace("\\", "/"))
+        if safe_filename in ("", ".", ".."):
+            raise ValueError("plugin data filename is invalid")
+        return os.path.join(folder, safe_filename)
 
     # ---- permission "phone"
     def phone_connected(self):

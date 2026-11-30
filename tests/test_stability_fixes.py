@@ -259,6 +259,27 @@ class CodeExecutionSafetyTests(unittest.TestCase):
 
 
 class VoiceLockTests(unittest.TestCase):
+    def test_corrupt_current_profile_does_not_fall_back_and_disable_lock(self):
+        import tempfile
+        from unittest.mock import patch
+        import voice_activation_agent as voice_module
+
+        with tempfile.TemporaryDirectory() as folder:
+            current = os.path.join(folder, "known_voice.json")
+            legacy = os.path.join(folder, "known_voice.pkl")
+            with open(current, "w", encoding="utf-8") as stream:
+                stream.write("{broken json")
+            with open(legacy, "wb") as stream:
+                stream.write(b"legacy placeholder")
+
+            with patch.object(voice_module, "VOICE_PROFILE_FILE", current), \
+                 patch.object(voice_module, "LEGACY_VOICE_PROFILE_FILE", legacy), \
+                 patch.object(voice_module, "load_numpy_pickle", return_value={"features": None, "lock": False}):
+                agent = VoiceRecognitionAgent()
+
+        self.assertTrue(agent.lock_active)
+        self.assertFalse(agent.has_voice)
+
     def test_enabled_lock_rejects_when_model_is_unavailable(self):
         agent = VoiceRecognitionAgent()
         agent._lock_on = True

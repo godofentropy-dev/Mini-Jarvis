@@ -272,6 +272,51 @@ class VoiceLockTests(unittest.TestCase):
         self.assertIn("rejected", note)
 
 
+class PhoneLockStateTests(unittest.TestCase):
+    def test_lock_state_reports_unknown_when_adb_cannot_read_status(self):
+        from phone_agent import Phone
+
+        phone = Phone()
+        phone._run = lambda *args, **kwargs: (1, "device offline")
+        self.assertIsNone(phone._lock_state())
+
+    def test_lock_state_reports_unlocked_only_from_explicit_status(self):
+        from phone_agent import Phone
+
+        phone = Phone()
+        outputs = iter([
+            (0, "mShowingLockscreen=false"),
+            (0, "mShowingLockscreen=false"),
+        ])
+        phone._run = lambda *args, **kwargs: next(outputs)
+        self.assertIs(phone._lock_state(), False)
+
+    def test_unlock_wait_does_not_claim_already_unlocked_when_adb_is_offline(self):
+        from phone_agent import Phone
+        from unittest.mock import patch
+
+        phone = Phone()
+        phone._run = lambda *args, **kwargs: (1, "device offline")
+        with patch("phone_agent.time.sleep"):
+            result = phone.unlock_wait()
+        self.assertIn("couldn't wake your phone", result)
+
+    def test_unlock_wait_stops_when_lock_state_is_unknown(self):
+        from phone_agent import Phone
+        from unittest.mock import patch
+
+        phone = Phone()
+        calls = iter([
+            (0, "wake sent"),
+            (1, "device offline"),
+            (1, "device offline"),
+        ])
+        phone._run = lambda *args, **kwargs: next(calls)
+        with patch("phone_agent.time.sleep"):
+            result = phone.unlock_wait()
+        self.assertIn("couldn't verify", result)
+
+
 class PhoneScreenDumpTests(unittest.TestCase):
     def test_unreadable_screen_stops_before_asking_model_for_an_action(self):
         from phone_screen_agent import run_task

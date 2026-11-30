@@ -221,6 +221,8 @@ def run_task(phone, goal, say=print, confirm=None, cancel=None, max_steps=MAX_ST
             if cancel is not None and cancel.is_set():
                 return "Stopped."
             xml = _dump(phone)
+            if not xml:
+                return "I couldn't read your phone screen, so I stopped without taking an action. Check the USB connection and try again."
             elems = parse_elements(xml)
             vision = ""
             if len(elems) < 4 and VISION_MODEL:

@@ -720,22 +720,39 @@ class Phone:
         return result
 
     # ================= unlocking: Jarvis wakes the screen, YOU touch the fingerprint sensor =================
-    def is_locked(self):
-        """Best-effort: is the phone's lock screen showing? (False if it can't tell.)"""
-        _, out = self._run("shell", "dumpsys window | grep -E 'isKeyguardShowing|mShowingLockscreen|mDreamingLockscreen|mCurrentFocus'")
+    def _lock_state(self):
+        """Return True when locked, False when unlocked, or None when ADB cannot tell."""
+        rc, out = self._run("shell", "dumpsys window | grep -E 'isKeyguardShowing|mShowingLockscreen|mDreamingLockscreen|mCurrentFocus'")
         if re.search(r"(?:isKeyguardShowing|mShowingLockscreen|mDreamingLockscreen)\W*=?\s*true", out):
             return True
-        if re.search(r"mCurrentFocus=.*(?:Keyguard|NotificationShade|lockscreen)", out, re.I):
-            return True
-        _, kg = self._run("shell", "dumpsys window policy | grep -A8 KeyguardServiceDelegate")      # older Android versions
-        return bool(re.search(r"\bshowing=true\b", kg))
+        if re.search(r"(?:isKeyguardShowing|mShowingLockscreen|mDreamingLockscreen)\W*=?\s*false", out):
+            return False
+        focus = re.search(r"mCurrentFocus=.*", out, re.I)
+        if focus:
+            return bool(re.search(r"Keyguard|NotificationShade|lockscreen", focus.group(), re.I))
+        rc_legacy, kg = self._run("shell", "dumpsys window policy | grep -A8 KeyguardServiceDelegate")
+        showing = re.search(r"\bshowing=(true|false)\b", kg, re.I)
+        if showing:
+            return showing.group(1).lower() == "true"
+        if rc == 0 and rc_legacy == 0:
+            return None
+        return None
+
+    def is_locked(self):
+        """Best-effort compatibility wrapper; False if the lock state cannot be read."""
+        return self._lock_state() is True
 
     def unlock_wait(self, say=None, cancel=None, timeout=30):
         """Wakes the phone, brings up the unlock prompt, then waits for you to unlock it with your fingerprint.
         Jarvis never touches your fingerprint, PIN or pattern. Returns a short spoken result."""
-        self._run("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        rc, out = self._run("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        if rc != 0 or _ADB_INPUT_ERROR.search(out):
+            return "I couldn't wake your phone through ADB, so I stopped without assuming its lock state."
         time.sleep(1.2)
-        if not self.is_locked():
+        state = self._lock_state()
+        if state is None:
+            return "I couldn't verify whether your phone is locked, so I stopped without taking further action."
+        if state is False:
             return "Your phone is already unlocked."
         if not self._swipe_to_unlock_prompt():
             return ("I couldn't swipe to the phone's unlock prompt through ADB. Some phones require "
@@ -747,8 +764,11 @@ class Phone:
             if cancel is not None and cancel.is_set():
                 return "Okay, I'll leave it locked."
             time.sleep(1.0)
-            if not self.is_locked():
+            state = self._lock_state()
+            if state is False:
                 return "Unlocked."
+            if state is None:
+                return "I lost contact with the phone, so I stopped checking its lock state."
         return "It's still locked. Say unlock my phone when you're ready."
 
     def _swipe_to_unlock_prompt(self):
@@ -832,9 +852,14 @@ class Phone:
         if self._pin_failures >= 2:
             return ("I've failed to unlock it twice, so I'm stopping before your phone locks you out. "
                     "Check the saved PIN with phone pin setup, then restart me.")
-        self._run("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        rc, out = self._run("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        if rc != 0 or _ADB_INPUT_ERROR.search(out):
+            return "I couldn't wake your phone through ADB, so I stopped without assuming its lock state."
         time.sleep(1.2)
-        if not self.is_locked():
+        state = self._lock_state()
+        if state is None:
+            return "I couldn't verify whether your phone is locked, so I stopped without entering the saved PIN."
+        if state is False:
             return "Your phone is already unlocked."
         if not self._swipe_to_unlock_prompt():
             return ("I couldn't swipe to the phone's PIN keypad through ADB. Some phones require "
@@ -851,9 +876,13 @@ class Phone:
         end = time.time() + 6
         while time.time() < end:
             time.sleep(0.8)
-            if not self.is_locked():
+            state = self._lock_state()
+            if state is False:
                 self._pin_failures = 0
                 return "Unlocked."
+            if state is None:
+                self._pin_failures += 1
+                return "I lost contact with the phone, so I stopped checking its lock state. Jarvis won't retry the PIN automatically."
         self._pin_failures += 1
         return ("ADB sent the swipe and PIN input, but the phone stayed locked. Check the saved PIN. "
                 "If the keypad never appeared, enable 'USB debugging (Security settings)' in Developer options. "
@@ -868,9 +897,14 @@ class Phone:
             has = False
         if not has or confirm is None:
             return self.unlock_wait(say=say, cancel=cancel)
-        self._run("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        rc, out = self._run("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        if rc != 0 or _ADB_INPUT_ERROR.search(out):
+            return "I couldn't wake your phone through ADB, so I stopped without assuming its lock state."
         time.sleep(0.6)
-        if not self.is_locked():
+        state = self._lock_state()
+        if state is None:
+            return "I couldn't verify whether your phone is locked, so I stopped without asking to enter the saved PIN."
+        if state is False:
             return "Your phone is already unlocked."
         if not confirm("Unlock your phone with the saved PIN?"):
             return "Okay, leaving it locked."

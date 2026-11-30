@@ -66,7 +66,14 @@ def adb_text(text):
     return re.sub(r"([&|;<>()$`\\\"'*?#~!{}\[\]])", r"\\\1", text).replace(" ", "%s")
 
 
-def risk_reason(action, elems):
+def risk_reason(action, elems, state=None, history=None):
+    if (history and history[-1].startswith("typed ")
+            and action.get("action") in ("key", "tap")):
+        return "confirming the next phone action after entering text"
+    if (action.get("action") == "key" and str(action.get("key", "")).lower() == "enter"
+            and state and isinstance(state.get("field"), dict)
+            and state["field"].get("editable")):
+        return "submitting the text you just entered"
     if action.get("action") == "tap":
         try:
             el = next(e for e in elems if e["id"] == int(action.get("id")))
@@ -80,7 +87,10 @@ def risk_reason(action, elems):
 # ------------------------------------------------------------------ talking to the phone
 def _dump(phone):
     for _ in range(3):                                          # the dump fails while the screen is animating
-        phone._run("shell", "uiautomator dump /sdcard/jv_ui.xml", timeout=20)
+        dump_rc, _ = phone._run("shell", "uiautomator dump /sdcard/jv_ui.xml", timeout=20)
+        if dump_rc != 0:
+            time.sleep(0.6)
+            continue
         rc, raw = phone._run("exec-out", "cat /sdcard/jv_ui.xml", binary=True, timeout=20)
         if rc == 0 and raw.strip().startswith(b"<?xml"):
             return raw.decode("utf-8", "replace")
@@ -100,9 +110,15 @@ def _locked(phone):
 
 
 def _screen_size(phone):
-    _, out = phone._run("shell", "wm size")
-    m = re.search(r"(\d+)x(\d+)", out)
-    return (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
+    """Return the active Android display size; never guess coordinates after an ADB failure."""
+    out = _run_checked(phone, "shell", "wm size")
+    sizes = re.findall(r"(\d+)x(\d+)", out)
+    if not sizes:
+        raise RuntimeError("ADB did not report a valid phone screen size.")
+    width, height = (int(value) for value in sizes[-1])  # honor an override size when present
+    if width <= 0 or height <= 0:
+        raise RuntimeError("ADB reported an invalid phone screen size.")
+    return width, height
 
 
 def describe_screen(phone):
@@ -135,39 +151,62 @@ def decide(goal, app, elems, history, vision=""):
     return json.loads(raw)
 
 
+def _run_checked(phone, *args, timeout=10):
+    """Run an ADB command and raise instead of treating a failed command as success."""
+    result = phone._run(*args, timeout=timeout)
+    if not isinstance(result, tuple) or len(result) != 2:
+        raise RuntimeError("ADB returned an unexpected result.")
+    returncode, output = result
+    if returncode != 0:
+        detail = str(output).strip()
+        suffix = f": {detail[:300]}" if detail else ""
+        raise RuntimeError(f"ADB command failed (exit {returncode}){suffix}")
+    return output
+
+
 def execute(phone, action, elems, state):
     a = action.get("action")
     if a == "tap":
         el = next((e for e in elems if e["id"] == int(action["id"])), None)
         if el is None:
             raise ValueError(f'no element {action.get("id")}')
-        phone._run("shell", f'input tap {el["x"]} {el["y"]}')
+        _run_checked(phone, "shell", f'input tap {el["x"]} {el["y"]}')
         state["field"] = el
         return f'tapped "{el["label"]}"'
     if a == "type":
         text = str(action.get("text", ""))
-        if state.get("field") and state["field"]["password"]:
+        if state.get("field") and state["field"].get("password"):
             raise ValueError("that is a password field; ask the user to type it themselves")
         if not text.isascii():
             raise ValueError("I can only type plain English characters on the phone")
-        phone._run("shell", f"input text {adb_text(text)}")
+        _run_checked(phone, "shell", f"input text {adb_text(text)}")
         return f'typed "{text[:40]}"'
     if a == "swipe":
         w, h = _screen_size(phone)
         d = str(action.get("dir", "up")).lower()
-        x1, y1, x2, y2 = {"up": (w // 2, int(h * .75), w // 2, int(h * .30)), "down": (w // 2, int(h * .30), w // 2, int(h * .75)),
-                          "left": (int(w * .85), h // 2, int(w * .15), h // 2), "right": (int(w * .15), h // 2, int(w * .85), h // 2)}[d]
-        phone._run("shell", f"input swipe {x1} {y1} {x2} {y2} 350")
+        directions = {"up": (w // 2, int(h * .75), w // 2, int(h * .30)),
+                      "down": (w // 2, int(h * .30), w // 2, int(h * .75)),
+                      "left": (int(w * .85), h // 2, int(w * .15), h // 2),
+                      "right": (int(w * .15), h // 2, int(w * .85), h // 2)}
+        if d not in directions:
+            raise ValueError(f"unknown swipe direction: {d}")
+        x1, y1, x2, y2 = directions[d]
+        _run_checked(phone, "shell", f"input swipe {x1} {y1} {x2} {y2} 350")
         return f"swiped {d}"
     if a == "key":
         k = str(action.get("key", "back")).lower()
-        code = {"back": "KEYCODE_BACK", "home": "KEYCODE_HOME", "enter": "KEYCODE_ENTER"}[k]
-        phone._run("shell", "input", "keyevent", code)
+        codes = {"back": "KEYCODE_BACK", "home": "KEYCODE_HOME", "enter": "KEYCODE_ENTER"}
+        if k not in codes:
+            raise ValueError(f"unsupported key: {k}")
+        _run_checked(phone, "shell", "input", "keyevent", codes[k])
         return f"pressed {k}"
     if a == "open":
         return phone.open_target(str(action["app"]))
     if a == "wait":
-        time.sleep(min(float(action.get("seconds", 1)), 10))
+        seconds = float(action.get("seconds", 1))
+        if not 0 <= seconds <= 10:
+            raise ValueError("wait duration must be between 0 and 10 seconds")
+        time.sleep(seconds)
         return "waited"
     raise ValueError(f"unknown action {a}")
 
@@ -175,9 +214,17 @@ def execute(phone, action, elems, state):
 def run_task(phone, goal, say=print, confirm=None, cancel=None, max_steps=MAX_STEPS):
     """Do `goal` on the phone. confirm(message)->bool is asked before risky taps (default: refuse)."""
     history, state = [], {}
-    phone._run("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    try:
+        _run_checked(phone, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    except Exception:
+        return "I couldn't wake your phone through ADB, so I stopped without taking further action."
     time.sleep(0.8)
-    locked = phone.is_locked() if hasattr(phone, "is_locked") else _locked(phone)
+    if hasattr(phone, "_lock_state"):
+        locked = phone._lock_state()
+        if locked is None:
+            return "I couldn't verify whether your phone is locked, so I stopped without taking further action."
+    else:
+        locked = phone.is_locked() if hasattr(phone, "is_locked") else _locked(phone)
     if locked:
         unlock = getattr(phone, "unlock_auto", None)
         if unlock is None or unlock(say=say, cancel=cancel, confirm=confirm) not in ("Unlocked.", "Your phone is already unlocked."):
@@ -188,6 +235,8 @@ def run_task(phone, goal, say=print, confirm=None, cancel=None, max_steps=MAX_ST
             if cancel is not None and cancel.is_set():
                 return "Stopped."
             xml = _dump(phone)
+            if not xml:
+                return "I couldn't read your phone screen, so I stopped without taking an action. Check the USB connection and try again."
             elems = parse_elements(xml)
             vision = ""
             if len(elems) < 4 and VISION_MODEL:
@@ -202,7 +251,7 @@ def run_task(phone, goal, say=print, confirm=None, cancel=None, max_steps=MAX_ST
                 continue
             if action.get("action") == "done":
                 return action.get("answer") or "Done."
-            why = risk_reason(action, elems)
+            why = risk_reason(action, elems, state, history)
             if why:
                 ok = confirm(f"I'm about to do {why} on your phone. Should I go ahead?") if confirm else False
                 if not ok:

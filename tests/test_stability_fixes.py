@@ -273,6 +273,25 @@ class VoiceLockTests(unittest.TestCase):
 
 
 class PhoneScreenDumpTests(unittest.TestCase):
+    def test_unreadable_screen_stops_before_asking_model_for_an_action(self):
+        from phone_screen_agent import run_task
+        from unittest.mock import patch
+
+        class Phone:
+            def _run(self, *args, **kwargs):
+                return 0, ""
+
+            def is_locked(self):
+                return False
+
+        with patch("phone_screen_agent._dump", return_value=""), \
+             patch("phone_screen_agent.decide") as decide, \
+             patch("phone_screen_agent.time.sleep"):
+            result = run_task(Phone(), "open the camera", say=lambda _: None)
+
+        self.assertIn("couldn't read your phone screen", result)
+        decide.assert_not_called()
+
     def test_failed_ui_dump_never_reads_a_stale_xml_file(self):
         from phone_screen_agent import _dump
 

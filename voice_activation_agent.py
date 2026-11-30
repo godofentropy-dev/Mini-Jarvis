@@ -24,7 +24,7 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 VOICE_PROFILE_FILE = os.path.join(BASE, "known_voice.json")
 LEGACY_VOICE_PROFILE_FILE = os.path.join(BASE, "known_voice.pkl")
 SIMILARITY_THRESHOLD = 0.75   # cosine similarity needed to count as you. Lower = more forgiving.
-MIN_SECONDS = 0.8             # clips shorter than this can't be judged reliably, so they are let through
+MIN_SECONDS = 0.8             # clips shorter than this cannot be judged reliably, so they are rejected
 
 
 class VoiceRecognitionAgent:
@@ -82,8 +82,10 @@ class VoiceRecognitionAgent:
                 return
             except Exception as exc:
                 # A present but unreadable profile must not silently turn off an enabled lock.
+                # Do not fall back to an older profile that could overwrite the fail-closed state.
                 self._lock_on = True
                 print(f"Error loading voice profile {os.path.basename(path)}: {exc}")
+                return
 
     def _save(self):
         features = self.known_features.tolist() if self.known_features is not None else None

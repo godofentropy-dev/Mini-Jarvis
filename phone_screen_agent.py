@@ -142,39 +142,62 @@ def decide(goal, app, elems, history, vision=""):
     return json.loads(raw)
 
 
+def _run_checked(phone, *args, timeout=10):
+    """Run an ADB command and raise instead of treating a failed command as success."""
+    result = phone._run(*args, timeout=timeout)
+    if not isinstance(result, tuple) or len(result) != 2:
+        raise RuntimeError("ADB returned an unexpected result.")
+    returncode, output = result
+    if returncode != 0:
+        detail = str(output).strip()
+        suffix = f": {detail[:300]}" if detail else ""
+        raise RuntimeError(f"ADB command failed (exit {returncode}){suffix}")
+    return output
+
+
 def execute(phone, action, elems, state):
     a = action.get("action")
     if a == "tap":
         el = next((e for e in elems if e["id"] == int(action["id"])), None)
         if el is None:
             raise ValueError(f'no element {action.get("id")}')
-        phone._run("shell", f'input tap {el["x"]} {el["y"]}')
+        _run_checked(phone, "shell", f'input tap {el["x"]} {el["y"]}')
         state["field"] = el
         return f'tapped "{el["label"]}"'
     if a == "type":
         text = str(action.get("text", ""))
-        if state.get("field") and state["field"]["password"]:
+        if state.get("field") and state["field"].get("password"):
             raise ValueError("that is a password field; ask the user to type it themselves")
         if not text.isascii():
             raise ValueError("I can only type plain English characters on the phone")
-        phone._run("shell", f"input text {adb_text(text)}")
+        _run_checked(phone, "shell", f"input text {adb_text(text)}")
         return f'typed "{text[:40]}"'
     if a == "swipe":
         w, h = _screen_size(phone)
         d = str(action.get("dir", "up")).lower()
-        x1, y1, x2, y2 = {"up": (w // 2, int(h * .75), w // 2, int(h * .30)), "down": (w // 2, int(h * .30), w // 2, int(h * .75)),
-                          "left": (int(w * .85), h // 2, int(w * .15), h // 2), "right": (int(w * .15), h // 2, int(w * .85), h // 2)}[d]
-        phone._run("shell", f"input swipe {x1} {y1} {x2} {y2} 350")
+        directions = {"up": (w // 2, int(h * .75), w // 2, int(h * .30)),
+                      "down": (w // 2, int(h * .30), w // 2, int(h * .75)),
+                      "left": (int(w * .85), h // 2, int(w * .15), h // 2),
+                      "right": (int(w * .15), h // 2, int(w * .85), h // 2)}
+        if d not in directions:
+            raise ValueError(f"unknown swipe direction: {d}")
+        x1, y1, x2, y2 = directions[d]
+        _run_checked(phone, "shell", f"input swipe {x1} {y1} {x2} {y2} 350")
         return f"swiped {d}"
     if a == "key":
         k = str(action.get("key", "back")).lower()
-        code = {"back": "KEYCODE_BACK", "home": "KEYCODE_HOME", "enter": "KEYCODE_ENTER"}[k]
-        phone._run("shell", "input", "keyevent", code)
+        codes = {"back": "KEYCODE_BACK", "home": "KEYCODE_HOME", "enter": "KEYCODE_ENTER"}
+        if k not in codes:
+            raise ValueError(f"unsupported key: {k}")
+        _run_checked(phone, "shell", "input", "keyevent", codes[k])
         return f"pressed {k}"
     if a == "open":
         return phone.open_target(str(action["app"]))
     if a == "wait":
-        time.sleep(min(float(action.get("seconds", 1)), 10))
+        seconds = float(action.get("seconds", 1))
+        if not 0 <= seconds <= 10:
+            raise ValueError("wait duration must be between 0 and 10 seconds")
+        time.sleep(seconds)
         return "waited"
     raise ValueError(f"unknown action {a}")
 

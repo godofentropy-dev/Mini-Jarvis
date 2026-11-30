@@ -272,6 +272,40 @@ class VoiceLockTests(unittest.TestCase):
         self.assertIn("rejected", note)
 
 
+class PhoneScreenDumpTests(unittest.TestCase):
+    def test_failed_ui_dump_never_reads_a_stale_xml_file(self):
+        from phone_screen_agent import _dump
+
+        class Phone:
+            def __init__(self):
+                self.calls = []
+
+            def _run(self, *args, **kwargs):
+                self.calls.append(args)
+                if args[:2] == ("shell", "uiautomator dump /sdcard/jv_ui.xml"):
+                    return 1, "dump failed"
+                return 0, b"<?xml version='1.0'?><hierarchy/>"
+
+        phone = Phone()
+        from unittest.mock import patch
+        with patch("phone_screen_agent.time.sleep"):
+            self.assertEqual(_dump(phone), "")
+
+        self.assertEqual(len(phone.calls), 3)
+        self.assertTrue(all(call[0] == "shell" for call in phone.calls))
+
+    def test_successful_ui_dump_reads_the_fresh_xml(self):
+        from phone_screen_agent import _dump
+
+        class Phone:
+            def _run(self, *args, **kwargs):
+                if args[:2] == ("shell", "uiautomator dump /sdcard/jv_ui.xml"):
+                    return 0, "UI hierchary dumped"
+                return 0, b"<?xml version='1.0'?><hierarchy/>"
+
+        self.assertIn("<hierarchy/>", _dump(Phone()))
+
+
 class PhoneScreenExecutionTests(unittest.TestCase):
     class FailedPhone:
         def _run(self, *args, **kwargs):

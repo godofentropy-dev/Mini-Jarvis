@@ -15,7 +15,7 @@ from download_agent import _validate_public_download_url
 from calendar_agent import _iter_rule
 from safe_pickle import atomic_bytes_write, atomic_json_write, atomic_text_write, load_numpy_pickle
 from screen_agent import risk_reason as screen_risk_reason
-from phone_screen_agent import risk_reason as phone_risk_reason
+from phone_screen_agent import execute as execute_phone_action, risk_reason as phone_risk_reason
 from voice_activation_agent import VoiceRecognitionAgent
 from jarvis_ui import _recv_exact, claim_instance
 from plugin_manager import PluginManager
@@ -270,6 +270,41 @@ class VoiceLockTests(unittest.TestCase):
         self.assertFalse(accepted)
         self.assertIsNone(score)
         self.assertIn("rejected", note)
+
+
+class PhoneScreenExecutionTests(unittest.TestCase):
+    class FailedPhone:
+        def _run(self, *args, **kwargs):
+            return 1, "device offline"
+
+    def test_failed_tap_is_not_reported_as_success_or_saved_as_focus(self):
+        phone = self.FailedPhone()
+        state = {}
+        element = {"id": 1, "x": 100, "y": 200, "label": "Message", "password": False}
+
+        with self.assertRaisesRegex(RuntimeError, "device offline"):
+            execute_phone_action(phone, {"action": "tap", "id": 1}, [element], state)
+
+        self.assertNotIn("field", state)
+
+    def test_failed_type_is_not_reported_as_success(self):
+        with self.assertRaisesRegex(RuntimeError, "ADB command failed"):
+            execute_phone_action(
+                self.FailedPhone(), {"action": "type", "text": "hello"},
+                [], {"field": {"password": False}},
+            )
+
+    def test_invalid_swipe_direction_is_rejected(self):
+        from unittest.mock import patch
+
+        phone = self.FailedPhone()
+        with patch("phone_screen_agent._screen_size", return_value=(1080, 2400)):
+            with self.assertRaisesRegex(ValueError, "unknown swipe direction"):
+                execute_phone_action(phone, {"action": "swipe", "dir": "diagonal"}, [], {})
+
+    def test_invalid_key_is_rejected_cleanly(self):
+        with self.assertRaisesRegex(ValueError, "unsupported key"):
+            execute_phone_action(self.FailedPhone(), {"action": "key", "key": "launch"}, [], {})
 
 
 class ScreenActionSafetyTests(unittest.TestCase):

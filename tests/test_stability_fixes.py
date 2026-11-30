@@ -339,6 +339,39 @@ class PhoneLockStateTests(unittest.TestCase):
 
 
 class PhoneScreenDumpTests(unittest.TestCase):
+    def test_phone_screen_stops_when_wake_command_fails(self):
+        from phone_screen_agent import run_task
+        from unittest.mock import patch
+
+        class Phone:
+            def _run(self, *args, **kwargs):
+                return 1, "device offline"
+
+            def is_locked(self):
+                return False
+
+        with patch("phone_screen_agent._dump") as dump, patch("phone_screen_agent.time.sleep"):
+            result = run_task(Phone(), "open the camera", say=lambda _: None)
+
+        self.assertIn("couldn't wake your phone", result)
+        dump.assert_not_called()
+
+    def test_phone_screen_stops_when_lock_state_is_unknown(self):
+        from phone_screen_agent import run_task
+        from unittest.mock import patch
+
+        class Phone:
+            def _run(self, *args, **kwargs):
+                return 0, "wake sent"
+
+            def _lock_state(self):
+                return None
+
+        with patch("phone_screen_agent.time.sleep"):
+            result = run_task(Phone(), "open the camera", say=lambda _: None)
+
+        self.assertIn("couldn't verify whether your phone is locked", result)
+
     def test_unreadable_screen_stops_before_asking_model_for_an_action(self):
         from phone_screen_agent import run_task
         from unittest.mock import patch
@@ -392,6 +425,39 @@ class PhoneScreenDumpTests(unittest.TestCase):
 
 
 class PhoneScreenExecutionTests(unittest.TestCase):
+    def test_screen_size_uses_active_override_resolution(self):
+        from phone_screen_agent import _screen_size
+
+        class Phone:
+            def _run(self, *args, **kwargs):
+                return 0, "Physical size: 1080x2400\\nOverride size: 720x1600"
+
+        self.assertEqual(_screen_size(Phone()), (720, 1600))
+
+    def test_screen_size_does_not_guess_when_adb_fails(self):
+        from phone_screen_agent import _screen_size
+
+        class Phone:
+            def _run(self, *args, **kwargs):
+                return 1, "device offline"
+
+        with self.assertRaisesRegex(RuntimeError, "ADB command failed"):
+            _screen_size(Phone())
+
+    def test_screen_size_rejects_missing_or_invalid_dimensions(self):
+        from phone_screen_agent import _screen_size
+
+        class Phone:
+            def __init__(self, output):
+                self.output = output
+
+            def _run(self, *args, **kwargs):
+                return 0, self.output
+
+        for output in ("", "Physical size: 0x0", "Physical size: unknown"):
+            with self.subTest(output=output), self.assertRaises(RuntimeError):
+                _screen_size(Phone(output))
+
     class FailedPhone:
         def _run(self, *args, **kwargs):
             return 1, "device offline"

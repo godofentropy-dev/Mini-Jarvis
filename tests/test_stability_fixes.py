@@ -218,6 +218,21 @@ class PluginLoadSafetyTests(unittest.TestCase):
             self.assertIn("unsupported top-level statement", reason)
             self.assertFalse(os.path.exists(marker))
 
+    def test_plugin_data_path_cannot_escape_storage_root(self):
+        from unittest.mock import patch
+        from plugin_manager import Plugin, PluginContext
+
+        with tempfile.TemporaryDirectory() as directory:
+            plugin = Plugin("../../outside", "", [], set(), None, "")
+            context = PluginContext(plugin, {})
+            with patch("plugin_manager.DATA_DIR", directory):
+                path = context.data_path("notes.txt")
+
+            root = os.path.realpath(directory)
+            actual = os.path.realpath(path)
+            self.assertEqual(os.path.commonpath([root, actual]), root)
+            self.assertEqual(os.path.basename(os.path.dirname(actual)), "outside")
+
     def test_existing_phone_notifications_plugin_is_allowed(self):
         path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "plugins", "phone_notifications.py")
         valid, reason = __import__("plugin_manager")._validate_plugin_source(path)
